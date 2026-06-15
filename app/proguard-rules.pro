@@ -1,0 +1,4 @@
+-keep class io.github.bilihomehider.HookEntry { *; }
+-keep class io.github.bilihomehider.** { *; }
+-dontwarn de.robv.android.xposed.**
+-keep class de.robv.android.xposed.** { *; }
