@@ -2,28 +2,24 @@ package io.github.bilihomehider
 
 import android.util.Log
 import de.robv.android.xposed.XposedBridge
+import io.github.bilihomehider.core.model.ModuleConfig
 
-/**
- * 轻量日志工具：同时写 LSPosed 日志和 logcat。绝不写外部存储、绝不联网。
- */
 object XLog {
 
+    fun i(msg: String) {
+        try { Log.i(ModuleConfig.LOG_TAG, msg) } catch (_: Throwable) {}
+        try { XposedBridge.log("[${ModuleConfig.LOG_TAG}] $msg") } catch (_: Throwable) {}
+    }
+
     fun d(msg: String) {
-        try {
-            Log.d(Config.LOG_TAG, msg)
-        } catch (_: Throwable) { }
-        try {
-            XposedBridge.log("[${Config.LOG_TAG}] $msg")
-        } catch (_: Throwable) { }
+        try { Log.d(ModuleConfig.LOG_TAG, msg) } catch (_: Throwable) {}
     }
 
     fun e(msg: String, t: Throwable? = null) {
+        try { Log.e(ModuleConfig.LOG_TAG, msg, t) } catch (_: Throwable) {}
         try {
-            Log.e(Config.LOG_TAG, msg, t)
-        } catch (_: Throwable) { }
-        try {
-            XposedBridge.log("[${Config.LOG_TAG}][E] $msg")
+            XposedBridge.log("[${ModuleConfig.LOG_TAG}][E] $msg")
             if (t != null) XposedBridge.log(t)
-        } catch (_: Throwable) { }
+        } catch (_: Throwable) {}
     }
 }

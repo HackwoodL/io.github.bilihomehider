@@ -1,11 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 查询本机已安装哔哩哔哩版本，仅用于主页诊断展示，不访问网络 -->
+    <queries>
+        <package android:name="tv.danmaku.bili" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:label="@string/app_name"
-        android:supportsRtl="true">
+        android:supportsRtl="true"
+        android:theme="@style/Theme.BiliHomeHider">
 
+        <!-- ===================== Xposed / LSPosed 模块元数据 ===================== -->
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
@@ -19,15 +26,35 @@
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />
 
+        <!-- ===================== Material 3 设置主界面（LSPosed 管理器直达） ===================== -->
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
         </activity>
+
+        <!-- 桌面启动图标别名：默认显示，可在设置页一键隐藏/恢复 -->
+        <activity-alias
+            android:name=".LauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:targetActivity=".SettingsActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- ===================== 跨进程双向配置与统计桥 ===================== -->
+        <provider
+            android:name=".ipc.BridgeProvider"
+            android:authorities="io.github.bilihomehider.config"
+            android:exported="true" />
     </application>
 
 </manifest>
