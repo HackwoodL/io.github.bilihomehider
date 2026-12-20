@@ -136,6 +136,7 @@ class BiliFeedGuard(
                         }
                         mainActivityRef = WeakReference(act)
                         HostBridgeClient.refreshConfigIfNeeded(bypassThrottle = true)
+                        HostBridgeClient.reportHeartbeatIfNeeded()
                         applyForceLockIfRequested()
                         settleIfExpiredUnsettled()
                         bottomBarGuard.syncForActivity(act)

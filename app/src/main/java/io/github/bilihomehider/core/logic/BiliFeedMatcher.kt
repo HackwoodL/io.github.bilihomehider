@@ -63,24 +63,38 @@ object BiliFeedMatcher {
     /** 首页内部常见的辅助内嵌 Fragment（绝不作为页面根挂载遮罩，也不得触发解除静音） */
     val HOME_INTERNAL_CHILD_KEYWORDS = listOf(
         "playerfragment",
-        "livehomefragment",
         "livevideofeedfragment"
     )
 
-    /** 实机确认的哔哩哔哩 v9.21.0 首页 6 大分区规则 */
+    /** 哔哩哔哩手机版 v9.21.0（实机确认）与平板 HD 版 v2.0.1（DEX 适配）首页分区规则 */
     val HOME_SUBTAB_RULES: List<FeedRule> = listOf(
         FeedRule("pegasusfragment", "feed_recommend", "推荐"),
         FeedRule("livetabfragment", "feed_live", "直播"),
+        FeedRule("livehomefragment", "feed_live", "直播"),
         FeedRule("indexhotfragment", "feed_hot", "热门"),
         FeedRule("bangumihomeflowfragment", "feed_bangumi", "动画/影视"),
+        FeedRule("bangumioperationtabfragment", "feed_bangumi", "动画/影视"),
+        FeedRule("bangumicategoryindextabfragment", "feed_bangumi", "动画/影视"),
         FeedRule("eventtopichomefragment", "feed_event", "活动页"),
+        FeedRule("indexoperationfragment", "feed_recommend", "推荐"),
         FeedRule("promo.index", "feed_recommend", "推荐")
+    )
+
+    /** 兜底直接匹配（仅包含明确属于首页信息流、不会出现在非首页子页面中的叶子类关键字） */
+    private val STANDALONE_FALLBACK_KEYWORDS = setOf(
+        "pegasusfragment",
+        "livetabfragment",
+        "indexhotfragment",
+        "bangumihomeflowfragment",
+        "eventtopichomefragment",
+        "promo.index"
     )
 
     /** 严格安全白名单（仅作用于非 HomeFragmentV2 路径，保护动态、搜索、视频播放、私信、收藏与个人主页） */
     val EXCLUDE_FRAGMENT_KEYWORDS = listOf(
         "followinghomefragment",
         "dynamichometab",
+        "categoryhdfragment",
         "dynamic",
         "following",
         "search",
@@ -96,6 +110,8 @@ object BiliFeedMatcher {
         "usercenter",
         "favorite",
         "collect",
+        "playset",
+        "offline",
         "history",
         "watchlater",
         "communication",
@@ -126,11 +142,21 @@ object BiliFeedMatcher {
         return CONTAINER_DENY_KEYWORDS.any { lower.contains(it) }
     }
 
+    private val MAIN_ACTIVITY_SIMPLE_NAME_REGEX = Regex("^(?:hd|pad)?mainactivity(?:v\\d+)?$")
+
     fun isMainHostActivityName(className: String): Boolean {
-        val lower = className.lowercase()
-        return lower.endsWith(".mainactivityv2") ||
-            lower.endsWith(".mainactivity") ||
-            lower.contains("tv.danmaku.bili.mainactivity")
+        val lower = className.trim().lowercase()
+        val lastDot = lower.lastIndexOf('.')
+        if (lastDot <= 0 || lastDot >= lower.lastIndex) return false
+        val simpleName = lower.substring(lastDot + 1)
+        if (!MAIN_ACTIVITY_SIMPLE_NAME_REGEX.matches(simpleName)) return false
+        val pkg = lower.substring(0, lastDot)
+        return pkg == "tv.danmaku.bili" ||
+            pkg.startsWith("tv.danmaku.bili.") ||
+            pkg == "tv.danmaku.bilibilihd" ||
+            pkg.startsWith("tv.danmaku.bilibilihd.") ||
+            pkg == "com.bilibili" ||
+            pkg.startsWith("com.bilibili.")
     }
 
     /**
@@ -170,7 +196,7 @@ object BiliFeedMatcher {
         }
 
         // 兜底：若未来 B 站重命名 HomeFragmentV2 导致父链未命中，仍可按高置信叶子类名命中首页分区
-        HOME_SUBTAB_RULES.firstOrNull { lower.contains(it.keyword) }?.let { rule ->
+        HOME_SUBTAB_RULES.firstOrNull { it.keyword in STANDALONE_FALLBACK_KEYWORDS && lower.contains(it.keyword) }?.let { rule ->
             if (!lower.contains("search") && !lower.contains("detail")) {
                 return MatchResult.Feed(rule.feedKey, rule.label)
             }

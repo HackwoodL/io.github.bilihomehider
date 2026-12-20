@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 查询本机已安装哔哩哔哩版本，仅用于主页诊断展示，不访问网络 -->
+    <!-- 查询本机已安装哔哩哔哩（手机版与平板 HD 版）版本，仅用于主页诊断展示，不访问网络 -->
     <queries>
         <package android:name="tv.danmaku.bili" />
+        <package android:name="tv.danmaku.bilibilihd" />
     </queries>
 
     <application
@@ -22,6 +23,9 @@
         <meta-data
             android:name="xposedminversion"
             android:value="93" />
+        <meta-data
+            android:name="xposedsharedprefs"
+            android:value="true" />
         <meta-data
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />

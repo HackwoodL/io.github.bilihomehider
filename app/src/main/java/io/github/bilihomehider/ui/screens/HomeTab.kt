@@ -102,7 +102,10 @@ fun HomeTab(
                             text = if (active) {
                                 s.moduleActiveSubtitle
                             } else {
-                                s.moduleWaitingSubtitle(installedHostVersion ?: ModuleConfig.TARGET_PACKAGE)
+                                s.moduleWaitingSubtitle(
+                                    installedHostVersion
+                                        ?: "${ModuleConfig.TARGET_PACKAGE} / ${ModuleConfig.TARGET_PACKAGE_HD}"
+                                )
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

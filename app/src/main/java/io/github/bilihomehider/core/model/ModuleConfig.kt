@@ -30,6 +30,21 @@ enum class FloatingPillMode(val id: String) {
     }
 }
 
+enum class LogMode(val id: String) {
+    OFF("off"),
+    ERRORS_ONLY("errors"),
+    VERBOSE("verbose");
+
+    companion object {
+        fun fromId(id: String?): LogMode = when (id?.trim()?.lowercase()) {
+            "off", "none", "disabled" -> OFF
+            "errors", "normal", "error" -> ERRORS_ONLY
+            "verbose", "all", "debug" -> VERBOSE
+            else -> ERRORS_ONLY
+        }
+    }
+}
+
 data class ModuleConfig(
     val masterEnabled: Boolean = DEFAULT_MASTER_ENABLED,
     val mutePlayer: Boolean = DEFAULT_MUTE_PLAYER,
@@ -61,13 +76,18 @@ data class ModuleConfig(
     val curfewEndMinute: Int = DEFAULT_CURFEW_END_MIN,
 
     val language: AppLanguage = AppLanguage.SYSTEM,
-    val diagnosticEnabled: Boolean = DEFAULT_DIAGNOSTIC,
+    val logMode: LogMode = DEFAULT_LOG_MODE,
+    val logMaxEntries: Int = DEFAULT_LOG_MAX_ENTRIES,
     val forceLockRequestedAtMs: Long = 0L,
     val configVersion: Long = 1L
 ) {
     /** 永久屏蔽模式：开启后始终锁定首页并彻底移除「刷一会儿」入口（默认关闭）。 */
     val permanentBlockMode: Boolean
         get() = !timerEnabled
+
+    /** 兼容旧字段：完整诊断日志模式等价于 logMode == LogMode.VERBOSE。 */
+    val diagnosticEnabled: Boolean
+        get() = logMode == LogMode.VERBOSE
 
     fun sanitized(): ModuleConfig {
         val safeMax = maxSessionMinutes.coerceIn(5, 180)
@@ -81,12 +101,19 @@ data class ModuleConfig(
             dailyMaxSessions = dailyMaxSessions.coerceIn(1, 30),
             dayResetHour = dayResetHour.coerceIn(0, 23),
             curfewStartMinute = curfewStartMinute.coerceIn(0, 24 * 60 - 1),
-            curfewEndMinute = curfewEndMinute.coerceIn(0, 24 * 60 - 1)
+            curfewEndMinute = curfewEndMinute.coerceIn(0, 24 * 60 - 1),
+            logMaxEntries = logMaxEntries.coerceIn(0, MAX_LOG_ENTRIES_CAP)
         )
     }
 
     companion object {
         const val TARGET_PACKAGE = "tv.danmaku.bili"
+        const val TARGET_PACKAGE_HD = "tv.danmaku.bilibilihd"
+        val SUPPORTED_PACKAGES = setOf(TARGET_PACKAGE, TARGET_PACKAGE_HD)
+
+        fun isSupportedTarget(packageName: String?, processName: String?): Boolean =
+            packageName != null && packageName in SUPPORTED_PACKAGES && processName == packageName
+
         const val PROVIDER_AUTHORITY = "io.github.bilihomehider.config"
         const val PREFS_NAME = "bili_home_hider_prefs"
         const val LOG_TAG = "BiliHomeHider"
@@ -117,7 +144,10 @@ data class ModuleConfig(
         const val DEFAULT_CURFEW_START_MIN = 23 * 60
         const val DEFAULT_CURFEW_END_MIN = 7 * 60
 
-        const val DEFAULT_DIAGNOSTIC = false
+        val DEFAULT_LOG_MODE = LogMode.ERRORS_ONLY
+        const val DEFAULT_LOG_MAX_ENTRIES = 200
+        const val MAX_LOG_ENTRIES_CAP = 10_000
+        val LOG_MAX_ENTRY_PRESETS = listOf(50, 100, 200, 500, 0)
 
         val QUICK_DURATIONS_MIN = listOf(5, 10, 15)
         val REMINDER_MINUTES = listOf(10, 5, 2)

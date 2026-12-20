@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Bili Home Hider</string>
-    <string name="xposed_description">Adaptive light/dark shield and mute for Bilibili home feeds, keeping search, dynamics, messages, collections, and video playback usable. Includes timed breaks, cooldown lock, and Material 3 controls.</string>
+    <string name="xposed_description">Adaptive light/dark shield and mute for Bilibili &amp; Bilibili HD (tablet) home feeds, keeping search, dynamics, messages, collections, and video playback usable. Includes timed breaks, cooldown lock, zero-autostart config sync, and configurable logging.</string>
 </resources>

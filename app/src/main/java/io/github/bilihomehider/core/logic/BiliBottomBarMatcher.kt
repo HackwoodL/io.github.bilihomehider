@@ -11,6 +11,12 @@ enum class BottomTabKind {
     OTHER
 }
 
+enum class TabRowMatch {
+    NONE,
+    STRUCTURAL,
+    CONFIRMED
+}
+
 /**
  * 纯 Kotlin 的哔哩哔哩底部导航栏入口分类器。
  *
@@ -94,6 +100,84 @@ object BiliBottomBarMatcher {
                 desc.contains("dynamic") || desc.contains("following") ->
                 BottomTabKind.DYNAMIC
             else -> BottomTabKind.OTHER
+        }
+    }
+
+    private val ASSET_URI_EXTENSIONS = listOf(".svga", ".png", ".webp", ".jpg", ".jpeg", ".gif", ".json", ".lottie")
+
+    /**
+     * 从多个候选字段中挑出真正的页面路由 URI，避免被平板 HD 版 TabHost$i.k/l 的 SVGA 动画资源 URL 误导。
+     */
+    fun selectRouteUri(candidates: Iterable<String?>): String? {
+        val cleaned = candidates.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        cleaned.firstOrNull { it.startsWith("bilibili://", ignoreCase = true) }?.let { return it }
+        return cleaned.firstOrNull { cand ->
+            if (!cand.contains("://")) return@firstOrNull false
+            val lower = cand.lowercase()
+            if (lower.startsWith("file://")) return@firstOrNull false
+            val pathPart = lower.substringBefore('?').substringBefore('#')
+            ASSET_URI_EXTENSIONS.none { pathPart.endsWith(it) }
+        }
+    }
+
+    data class TabRowCandidateScore(
+        val match: TabRowMatch,
+        val distinctKnownTabCount: Int,
+        val childCount: Int,
+        val depth: Int,
+        val matchesExpectedCount: Boolean = false
+    )
+
+    /**
+     * 评估缺失 @id/container 时兜底命中的 LinearLayout 是否为真实底栏/侧栏 Tab 行容器：
+     * - 仅接受 3..8 个直接子项（避免误匹配单个 Tab 内部常见的 2 子项 [ImageView, TextView] 容器）；
+     * - 至少 2 个不同类型（distinct）的已知 Tab（首页 / 我的 / 动态等）时判定为 CONFIRMED，
+     *   避免单个发布 Tab 内 [FrameLayout(publish_icon), TextView("发布"), Badge] 产生重复 PUBLISH 计数而误命中；
+     * - 否则要求至少 2 个且过半直接子项为 ViewGroup（排除 [ImageView, TextView, Badge] 叶子布局）才作为 STRUCTURAL 兜底。
+     */
+    fun evaluateTabRowCandidate(
+        childCount: Int,
+        viewGroupChildCount: Int,
+        distinctKnownTabCount: Int
+    ): TabRowMatch {
+        if (childCount !in 3..8) return TabRowMatch.NONE
+        val distinct = distinctKnownTabCount.coerceIn(0, childCount)
+        if (distinct >= 2) return TabRowMatch.CONFIRMED
+        val groups = viewGroupChildCount.coerceIn(0, childCount)
+        if (groups >= 2 && groups * 2 >= childCount) {
+            return TabRowMatch.STRUCTURAL
+        }
+        return TabRowMatch.NONE
+    }
+
+    /**
+     * 比较兜底遍历中两个候选 LinearLayout 的优劣，防止外层包装容器压过内层真实 Tab 行：
+     * 1. CONFIRMED 永远优于 STRUCTURAL；
+     * 2. 匹配 TabHost#getTabs() 期望项数者优先；
+     * 3. distinct 已知 Tab 类型数越多越优；
+     * 4. CONFIRMED 平局时更深层级优先，其次子项数更多；STRUCTURAL 平局时子项数更多优先，其次更深层级。
+     */
+    fun isBetterTabRowCandidate(
+        candidate: TabRowCandidateScore,
+        currentBest: TabRowCandidateScore?
+    ): Boolean {
+        if (candidate.match == TabRowMatch.NONE) return false
+        if (currentBest == null || currentBest.match == TabRowMatch.NONE) return true
+        if (candidate.match != currentBest.match) {
+            return candidate.match == TabRowMatch.CONFIRMED
+        }
+        if (candidate.matchesExpectedCount != currentBest.matchesExpectedCount) {
+            return candidate.matchesExpectedCount
+        }
+        if (candidate.distinctKnownTabCount != currentBest.distinctKnownTabCount) {
+            return candidate.distinctKnownTabCount > currentBest.distinctKnownTabCount
+        }
+        return if (candidate.match == TabRowMatch.CONFIRMED) {
+            if (candidate.depth != currentBest.depth) candidate.depth > currentBest.depth
+            else candidate.childCount > currentBest.childCount
+        } else {
+            if (candidate.childCount != currentBest.childCount) candidate.childCount > currentBest.childCount
+            else candidate.depth > currentBest.depth
         }
     }
 

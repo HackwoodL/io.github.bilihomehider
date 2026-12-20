@@ -14,23 +14,28 @@ import de.robv.android.xposed.XposedHelpers
 import io.github.bilihomehider.XLog
 import io.github.bilihomehider.core.logic.BiliFeedMatcher
 import io.github.bilihomehider.core.logic.BiliSearchHintPolicy
+import java.lang.reflect.Field
+import java.lang.reflect.Modifier
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 哔哩哔哩 v9.21.0 搜索栏联想词屏蔽守卫：
- * - 拦截首页顶部搜索栏 @id/expand_search -> tv.danmaku.bili.widget.SwitchTextView(@id/search_text) 的轮播热搜与 UP 主更新提示词；
- * - 拦截主搜索页 BiliMainSearchActivity 内 OgvSearchView#setQueryHint 的联想占位词；
+ * 哔哩哔哩（手机版 / 平板 HD 版）搜索栏联想词屏蔽守卫：
+ * - 拦截首页顶部搜索栏 @id/expand_search / SwitchTextView(@id/search_text) / TintSwitchTextView 的轮播热搜与 UP 主更新提示词；
+ * - 拦截主搜索页 BiliMainSearchActivity 内 SearchView / OgvSearchView#setQueryHint 的联想占位词；
  * - 绝不触碰用户主动输入与搜索结果；关闭开关或暂停总开关时免重启热恢复原始文案。
  */
 class BiliSearchBarGuard {
 
     private val switchTextViews = Collections.newSetFromMap(WeakHashMap<TextView, Boolean>())
     private val mainSearchViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val pendingTextFieldsCache = ConcurrentHashMap<Class<*>, List<Field>>()
 
     fun install(classLoader: ClassLoader) {
         installSwitchTextViewHooks(classLoader, HookAnchors.SWITCH_TEXT_VIEW_CLASS)
         installSwitchTextViewHooks(classLoader, HookAnchors.TINT_SWITCH_TEXT_VIEW_CLASS)
+        installSwitchTextViewHooks(classLoader, HookAnchors.TINT_SWITCH_TEXT_VIEW_HD_CLASS)
         installSearchViewHintHooks(classLoader)
     }
 
@@ -72,6 +77,40 @@ class BiliSearchBarGuard {
                 }
             })
 
+            // 抗混淆挂接 SwitchTextView / TintSwitchTextView 中所有 (CharSequence[, CharSequence]) -> Unit 轮播更新方法
+            // （自动覆盖 HD 2.0.1 的 A1、HD 2.5.1 的 e2 以及未来版本的 ProGuard 重命名）
+            try {
+                for (m in cls.declaredMethods) {
+                    val mods = m.modifiers
+                    if (Modifier.isStatic(mods) || Modifier.isAbstract(mods) || m.isSynthetic || m.isBridge) continue
+                    if (m.returnType != Void.TYPE) continue
+                    if (m.name in EXCLUDED_TEXT_METHOD_NAMES) continue
+                    val pts = m.parameterTypes
+                    if (pts.size !in 1..2 || !pts.all { CharSequence::class.java.isAssignableFrom(it) }) continue
+                    XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val tv = param.thisObject as? TextView ?: return
+                            registerAndGuardSwitchTextView(tv)
+                            val args = param.args ?: return
+                            for (i in args.indices) {
+                                val cs = args[i] as? CharSequence ?: continue
+                                if (!BiliSearchHintPolicy.isNeutralPlaceholder(cs)) {
+                                    try { tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, cs.toString()) } catch (_: Throwable) {}
+                                }
+                                if (shouldHideNow()) {
+                                    args[i] = neutralPlaceholder()
+                                    if (!BiliSearchHintPolicy.isNeutralPlaceholder(cs)) {
+                                        try { tv.setTag(HookAnchors.KEY_SEARCH_TEXT_MASKED, true) } catch (_: Throwable) {}
+                                    }
+                                } else if (!BiliSearchHintPolicy.isNeutralPlaceholder(cs)) {
+                                    try { tv.setTag(HookAnchors.KEY_SEARCH_TEXT_MASKED, null) } catch (_: Throwable) {}
+                                }
+                            }
+                        }
+                    })
+                }
+            } catch (_: Throwable) {}
+
             XLog.i("已挂搜索栏联想词 Hook: $className")
         } catch (t: Throwable) {
             XLog.d("挂载 $className Hook 失败（已忽略）: ${t.message}")
@@ -94,6 +133,9 @@ class BiliSearchBarGuard {
                     }
                     if (shouldHideNow() && param.args != null && param.args.isNotEmpty()) {
                         param.args[0] = neutralPlaceholder()
+                        try { view.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, true) } catch (_: Throwable) {}
+                    } else if (incoming != null && !BiliSearchHintPolicy.isNeutralPlaceholder(incoming)) {
+                        try { view.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, null) } catch (_: Throwable) {}
                     }
                 }
             })
@@ -157,15 +199,22 @@ class BiliSearchBarGuard {
 
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     if (tv.getTag(HookAnchors.KEY_SEARCH_UPDATING) == true) return
-                    val incoming = s?.toString().orEmpty()
-                    if (!BiliSearchHintPolicy.isNeutralPlaceholder(incoming)) {
-                        try { tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, incoming) } catch (_: Throwable) {}
-                    }
-                    if (!shouldHideNow()) return
-                    val placeholder = neutralPlaceholder()
-                    if (incoming != placeholder) {
-                        setSwitchTextSafely(tv, placeholder, clearAnim = true)
-                    }
+                    try {
+                        val incoming = s?.toString().orEmpty()
+                        val currentHint = tv.hint?.toString().orEmpty()
+                        if (!shouldHideNow()) {
+                            if (!BiliSearchHintPolicy.isNeutralPlaceholder(incoming)) {
+                                tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, incoming)
+                                tv.setTag(HookAnchors.KEY_SEARCH_TEXT_MASKED, null)
+                            }
+                            if (!BiliSearchHintPolicy.isNeutralPlaceholder(currentHint)) {
+                                tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_HINT, currentHint)
+                                tv.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, null)
+                            }
+                            return
+                        }
+                        planAndApplyWidgetUpdate(tv, incoming, currentHint, shouldHide = true)
+                    } catch (_: Throwable) {}
                 }
 
                 override fun afterTextChanged(s: Editable?) {}
@@ -175,40 +224,92 @@ class BiliSearchBarGuard {
 
     private fun applyToSwitchTextView(tv: TextView) {
         try {
-            val current = tv.text?.toString().orEmpty()
-            if (!BiliSearchHintPolicy.isNeutralPlaceholder(current)) {
-                tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, current)
-            }
-            if (shouldHideNow()) {
-                val placeholder = neutralPlaceholder()
+            val isAnimated = isAnimatedSwitchTextView(tv)
+            val hide = shouldHideNow()
+            if (hide && isAnimated) {
                 capturePendingAnimText(tv)
-                replacePendingAnimText(tv, placeholder)
-                if (current != placeholder) {
-                    setSwitchTextSafely(tv, placeholder, clearAnim = true)
-                }
-            } else {
-                val original = tv.getTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT) as? String
-                if (!original.isNullOrEmpty() && BiliSearchHintPolicy.isNeutralPlaceholder(current) && current != original) {
-                    setSwitchTextSafely(tv, original, clearAnim = false)
-                }
+                replacePendingAnimText(tv, neutralPlaceholder())
             }
+            planAndApplyWidgetUpdate(tv, tv.text, tv.hint, shouldHide = hide)
         } catch (_: Throwable) {}
+    }
+
+    private fun planAndApplyWidgetUpdate(
+        tv: TextView,
+        currentText: CharSequence?,
+        currentHint: CharSequence?,
+        shouldHide: Boolean
+    ) {
+        if (tv.getTag(HookAnchors.KEY_SEARCH_UPDATING) == true) return
+        val update = BiliSearchHintPolicy.planWidgetUpdate(
+            currentText = currentText,
+            currentHint = currentHint,
+            savedOriginalText = tv.getTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT) as? String,
+            savedOriginalHint = tv.getTag(HookAnchors.KEY_ORIGINAL_SEARCH_HINT) as? String,
+            shouldHide = shouldHide,
+            placeholder = neutralPlaceholder(),
+            isAnimated = isAnimatedSwitchTextView(tv),
+            wasTextMaskedByModule = tv.getTag(HookAnchors.KEY_SEARCH_TEXT_MASKED) == true,
+            wasHintMaskedByModule = tv.getTag(HookAnchors.KEY_SEARCH_HINT_MASKED) == true
+        )
+        update.capturedOriginalText?.let {
+            tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, it)
+        }
+        update.capturedOriginalHint?.let {
+            tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_HINT, it)
+        }
+        tv.setTag(HookAnchors.KEY_SEARCH_TEXT_MASKED, if (update.textMaskedByModule) true else null)
+        tv.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, if (update.hintMaskedByModule) true else null)
+        applyPlannedWidgetUpdate(tv, update)
+    }
+
+    private fun applyPlannedWidgetUpdate(tv: TextView, update: BiliSearchHintPolicy.SearchWidgetUpdate) {
+        if (update.newHint == null && update.newText == null) return
+        if (tv.getTag(HookAnchors.KEY_SEARCH_UPDATING) == true) return
+        tv.setTag(HookAnchors.KEY_SEARCH_UPDATING, true)
+        try {
+            update.newHint?.let { hint ->
+                try { tv.hint = hint } catch (_: Throwable) {}
+            }
+            update.newText?.let { text ->
+                if (update.clearAnimation) {
+                    try { tv.clearAnimation() } catch (_: Throwable) {}
+                }
+                try { tv.text = text } catch (_: Throwable) {}
+            }
+        } finally {
+            tv.setTag(HookAnchors.KEY_SEARCH_UPDATING, null)
+        }
+    }
+
+    private fun isAnimatedSwitchTextView(tv: TextView): Boolean {
+        val cn = tv.javaClass.name
+        return cn.endsWith(".SwitchTextView") || cn.endsWith(".TintSwitchTextView")
     }
 
     private fun applyToMainSearchView(view: View) {
         if (!view.isAttachedToWindow) return
         try {
             val currentHint = try {
-                XposedHelpers.getObjectField(view, "mQueryHint") as? CharSequence
+                XposedHelpers.callMethod(view, "getQueryHint") as? CharSequence
             } catch (_: Throwable) {
-                null
+                try {
+                    XposedHelpers.getObjectField(view, "mQueryHint") as? CharSequence
+                } catch (_: Throwable) {
+                    null
+                }
             }
             if (currentHint != null && !BiliSearchHintPolicy.isNeutralPlaceholder(currentHint)) {
                 view.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, currentHint.toString())
+                view.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, null)
             }
-            val targetHint = if (shouldHideNow()) {
+            val hide = shouldHideNow()
+            val targetHint = if (hide) {
                 neutralPlaceholder()
             } else {
+                val wasMasked = view.getTag(HookAnchors.KEY_SEARCH_HINT_MASKED) == true
+                view.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, null)
+                if (!wasMasked || !BiliSearchHintPolicy.isNeutralPlaceholder(currentHint)) return
                 (view.getTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT) as? String)?.takeIf { it.isNotEmpty() }
             } ?: return
 
@@ -216,6 +317,9 @@ class BiliSearchBarGuard {
                 view.setTag(HookAnchors.KEY_SEARCH_UPDATING, true)
                 try {
                     XposedHelpers.callMethod(view, "setQueryHint", targetHint)
+                    if (hide) {
+                        view.setTag(HookAnchors.KEY_SEARCH_HINT_MASKED, true)
+                    }
                 } finally {
                     view.setTag(HookAnchors.KEY_SEARCH_UPDATING, null)
                 }
@@ -223,34 +327,58 @@ class BiliSearchBarGuard {
         } catch (_: Throwable) {}
     }
 
-    private fun setSwitchTextSafely(tv: TextView, text: String, clearAnim: Boolean) {
-        if (tv.getTag(HookAnchors.KEY_SEARCH_UPDATING) == true) return
-        tv.setTag(HookAnchors.KEY_SEARCH_UPDATING, true)
-        try {
-            if (clearAnim) {
-                try { tv.clearAnimation() } catch (_: Throwable) {}
+    /**
+     * 动态缓存 SwitchTextView / TintSwitchTextView 自身声明的非静态 CharSequence 字段
+     * （自动覆盖 9.21.0 的 a、HD 2.0.1 的 a/m/n、HD 2.5.1 的 g/h 以及后续混淆更名）。
+     */
+    private fun pendingTextFieldsOf(cls: Class<*>): List<Field> =
+        pendingTextFieldsCache.computeIfAbsent(cls) { targetCls ->
+            try {
+                targetCls.declaredFields
+                    .filter { f ->
+                        val mods = f.modifiers
+                        !Modifier.isStatic(mods) && !f.isSynthetic &&
+                            (f.type == CharSequence::class.java || f.type == String::class.java)
+                    }
+                    .onEach { it.isAccessible = true }
+            } catch (_: Throwable) {
+                emptyList()
             }
-            tv.text = text
-        } finally {
-            tv.setTag(HookAnchors.KEY_SEARCH_UPDATING, null)
+        }
+
+    private fun capturePendingAnimText(tv: TextView) {
+        for (field in pendingTextFieldsOf(tv.javaClass)) {
+            try {
+                val pending = field.get(tv) as? CharSequence
+                if (pending != null && !BiliSearchHintPolicy.isNeutralPlaceholder(pending)) {
+                    tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, pending.toString())
+                }
+            } catch (_: Throwable) {}
         }
     }
 
-    private fun capturePendingAnimText(tv: TextView) {
-        try {
-            val pending = XposedHelpers.getObjectField(tv, "a") as? CharSequence
-            if (pending != null && !BiliSearchHintPolicy.isNeutralPlaceholder(pending)) {
-                tv.setTag(HookAnchors.KEY_ORIGINAL_SEARCH_TEXT, pending.toString())
-            }
-        } catch (_: Throwable) {}
+    private fun replacePendingAnimText(tv: TextView, placeholder: String) {
+        for (field in pendingTextFieldsOf(tv.javaClass)) {
+            try {
+                val cur = field.get(tv) as? CharSequence ?: continue
+                if (cur.toString() != placeholder) {
+                    field.set(tv, placeholder)
+                    if (!BiliSearchHintPolicy.isNeutralPlaceholder(cur)) {
+                        tv.setTag(HookAnchors.KEY_SEARCH_TEXT_MASKED, true)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
-    private fun replacePendingAnimText(tv: TextView, placeholder: String) {
-        try {
-            if (XposedHelpers.getObjectField(tv, "a") is CharSequence) {
-                XposedHelpers.setObjectField(tv, "a", placeholder)
-            }
-        } catch (_: Throwable) {}
+    companion object {
+        private val EXCLUDED_TEXT_METHOD_NAMES = setOf(
+            "setText",
+            "setHint",
+            "setContentDescription",
+            "append",
+            "setError"
+        )
     }
 
     private fun findHomeSearchTextViews(vg: ViewGroup, depth: Int) {

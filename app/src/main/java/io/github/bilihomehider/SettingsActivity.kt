@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.bilihomehider.core.i18n.AppStrings
 import io.github.bilihomehider.core.logic.DisciplineEngine
 import io.github.bilihomehider.core.model.AppLanguage
+import io.github.bilihomehider.core.model.LogMode
 import io.github.bilihomehider.core.model.ModuleConfig
 import io.github.bilihomehider.ipc.BridgeContract
 import io.github.bilihomehider.ipc.LocalStore
@@ -43,6 +44,9 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val initialConfig = store.readConfig()
+        XLog.configure(initialConfig.logMode, initialConfig.logMaxEntries)
+
         if (maybeHandleControlIntent(intent)) {
             finish()
             return
@@ -51,13 +55,13 @@ class SettingsActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            var config by remember { mutableStateOf(store.readConfig()) }
+            var config by remember { mutableStateOf(initialConfig) }
             var summary by remember { mutableStateOf(store.readUsageSummary()) }
             var timerSnapshot by remember { mutableStateOf(store.readMirroredTimer()) }
             var launcherHidden by remember { mutableStateOf(isLauncherIconHidden()) }
             var nowWallMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
             var nowMonoMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-            val installedHostVer = remember { queryHostVersionName() }
+            var installedHostVer by remember { mutableStateOf(queryHostVersionName()) }
             val lifecycleOwner = LocalLifecycleOwner.current
 
             DisposableEffect(lifecycleOwner) {
@@ -71,6 +75,7 @@ class SettingsActivity : ComponentActivity() {
                         summary = store.readUsageSummary(nowWall)
                         timerSnapshot = store.readMirroredTimer()
                         launcherHidden = isLauncherIconHidden()
+                        installedHostVer = queryHostVersionName()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -112,6 +117,7 @@ class SettingsActivity : ComponentActivity() {
                         val nowWall = System.currentTimeMillis()
                         val nowMono = SystemClock.elapsedRealtime()
                         val (savedCfg, savedSnap) = store.writeConfigAndSettleIfPermanent(updated, nowWall, nowMono)
+                        XLog.configure(savedCfg.logMode, savedCfg.logMaxEntries)
                         nowWallMs = nowWall
                         nowMonoMs = nowMono
                         config = savedCfg
@@ -138,7 +144,7 @@ class SettingsActivity : ComponentActivity() {
                         summary = store.readUsageSummary()
                         Toast.makeText(this, AppStrings.of(config.language).toastStatsCleared, Toast.LENGTH_SHORT).show()
                     },
-                    onOpenHost = { launchHost(config.language) }
+                    onOpenHost = { launchHost(config.language, summary.heartbeat.hostPackageName) }
                 )
             }
         }
@@ -180,7 +186,14 @@ class SettingsActivity : ComponentActivity() {
             cur = cur.copy(showHint = ex.getBoolean(BridgeContract.KEY_SHOW_HINT)); handled = true
         }
         if (ex.containsKey(BridgeContract.KEY_DIAGNOSTIC)) {
-            cur = cur.copy(diagnosticEnabled = ex.getBoolean(BridgeContract.KEY_DIAGNOSTIC)); handled = true
+            val diag = ex.getBoolean(BridgeContract.KEY_DIAGNOSTIC)
+            cur = cur.copy(logMode = if (diag) LogMode.VERBOSE else LogMode.ERRORS_ONLY); handled = true
+        }
+        if (ex.containsKey(BridgeContract.KEY_LOG_MODE)) {
+            cur = cur.copy(logMode = LogMode.fromId(ex.getString(BridgeContract.KEY_LOG_MODE))); handled = true
+        }
+        if (ex.containsKey(BridgeContract.KEY_LOG_MAX_ENTRIES)) {
+            cur = cur.copy(logMaxEntries = ex.getInt(BridgeContract.KEY_LOG_MAX_ENTRIES)); handled = true
         }
         if (ex.containsKey(BridgeContract.KEY_TIMER_ENABLED)) {
             cur = cur.copy(timerEnabled = ex.getBoolean(BridgeContract.KEY_TIMER_ENABLED)); handled = true
@@ -194,6 +207,9 @@ class SettingsActivity : ComponentActivity() {
         if (ex.containsKey(BridgeContract.KEY_DEFAULT_SESSION_MIN)) {
             cur = cur.copy(defaultSessionMinutes = ex.getInt(BridgeContract.KEY_DEFAULT_SESSION_MIN)); handled = true
         }
+        if (ex.containsKey(BridgeContract.KEY_MAX_SESSION_MIN)) {
+            cur = cur.copy(maxSessionMinutes = ex.getInt(BridgeContract.KEY_MAX_SESSION_MIN)); handled = true
+        }
         if (ex.containsKey(BridgeContract.KEY_APP_LANGUAGE)) {
             cur = cur.copy(language = AppLanguage.fromId(ex.getString(BridgeContract.KEY_APP_LANGUAGE))); handled = true
         }
@@ -201,7 +217,8 @@ class SettingsActivity : ComponentActivity() {
         val nowWall = System.currentTimeMillis()
         val nowMono = SystemClock.elapsedRealtime()
         val (saved, _) = store.writeConfigAndSettleIfPermanent(cur, nowWall, nowMono)
-        android.util.Log.i(ModuleConfig.LOG_TAG, "control intent applied ver=${saved.configVersion} master=${saved.masterEnabled} perm=${saved.permanentBlockMode} hideBottom=${saved.hideMallTab}/${saved.hidePublishButton}/${saved.hideDynamicTab}")
+        XLog.configure(saved.logMode, saved.logMaxEntries)
+        XLog.i("control intent applied ver=${saved.configVersion} master=${saved.masterEnabled} perm=${saved.permanentBlockMode} hideBottom=${saved.hideMallTab}/${saved.hidePublishButton}/${saved.hideDynamicTab} log=${saved.logMode.id}/${saved.logMaxEntries}")
         return true
     }
 
@@ -232,19 +249,35 @@ class SettingsActivity : ComponentActivity() {
         } catch (_: Throwable) {}
     }
 
-    private fun queryHostVersionName(): String? = try {
-        packageManager.getPackageInfo(ModuleConfig.TARGET_PACKAGE, 0).versionName
+    private fun queryVersionForPackage(pkg: String): String? = try {
+        packageManager.getPackageInfo(pkg, 0).versionName?.takeIf { it.isNotBlank() }
     } catch (_: Throwable) {
         null
     }
 
-    private fun launchHost(language: AppLanguage) {
-        val intent = packageManager.getLaunchIntentForPackage(ModuleConfig.TARGET_PACKAGE)
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-        } else {
-            Toast.makeText(this, AppStrings.of(language).toastHostNotFound, Toast.LENGTH_SHORT).show()
+    private fun queryHostVersionName(): String? {
+        val parts = ArrayList<String>(2)
+        queryVersionForPackage(ModuleConfig.TARGET_PACKAGE)?.let { parts.add(it) }
+        queryVersionForPackage(ModuleConfig.TARGET_PACKAGE_HD)?.let { parts.add("HD $it") }
+        return if (parts.isEmpty()) null else parts.joinToString(" / ")
+    }
+
+    private fun launchHost(language: AppLanguage, preferredPackage: String = "") {
+        val candidates = ArrayList<String>(3)
+        if (preferredPackage in ModuleConfig.SUPPORTED_PACKAGES) {
+            candidates.add(preferredPackage)
         }
+        if (ModuleConfig.TARGET_PACKAGE !in candidates) candidates.add(ModuleConfig.TARGET_PACKAGE)
+        if (ModuleConfig.TARGET_PACKAGE_HD !in candidates) candidates.add(ModuleConfig.TARGET_PACKAGE_HD)
+
+        for (pkg in candidates) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return
+            }
+        }
+        Toast.makeText(this, AppStrings.of(language).toastHostNotFound, Toast.LENGTH_SHORT).show()
     }
 }

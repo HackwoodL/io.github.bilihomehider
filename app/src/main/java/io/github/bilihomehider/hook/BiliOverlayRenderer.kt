@@ -19,6 +19,7 @@ import android.view.Window
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import de.robv.android.xposed.XposedHelpers
@@ -344,14 +345,16 @@ class BiliOverlayRenderer(
         fun dpf(v: Float): Float = v * d
         val s = HostBridgeClient.resolveStrings(config.language)
 
+        val isWideOrLandscape = ctx.resources.configuration.smallestScreenWidthDp >= 600 ||
+            ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val overlay = FrameLayout(ctx).apply {
             tag = HookAnchors.OVERLAY_TAG
             setBackgroundColor(palette.bg)
             isClickable = true
             isFocusable = true
             elevation = dpf(16f)
-            // @id/content 延伸至底栏 TabHost 后方，预留底部 padding 避免视觉下偏
-            setPadding(0, 0, 0, dp(56))
+            // @id/content 延伸至底栏 TabHost 后方，竖屏预留底部 padding 避免视觉下偏；横屏/平板交由实际测量决定
+            setPadding(0, 0, 0, if (isWideOrLandscape) 0 else dp(56))
             syncForceDarkPolicy(this, palette.isDark)
         }
 
@@ -447,12 +450,33 @@ class BiliOverlayRenderer(
             onActionPillClicked(view)
         }
 
+        val centerContainer = FrameLayout(ctx).apply {
+            addView(
+                contentCol,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+        }
+        val scrollWrapper = ScrollView(ctx).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                centerContainer,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
         overlay.addView(
-            contentCol,
+            scrollWrapper,
             FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
 
@@ -530,11 +554,16 @@ class BiliOverlayRenderer(
         try {
             val maxPad = (104 * density).toInt()
             val bottomNavTop = getBottomNavTopOnScreen()
+            val cfg = overlay.resources.configuration
+            val isWideOrLandscape = cfg.smallestScreenWidthDp >= 600 ||
+                cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
             val targetPad = if (bottomNavTop != null && overlay.height > 0) {
                 val loc = IntArray(2)
                 overlay.getLocationOnScreen(loc)
                 val overlap = (loc[1] + overlay.height) - bottomNavTop
                 overlap.coerceIn(0, maxPad)
+            } else if (isWideOrLandscape) {
+                0
             } else {
                 (56 * density).toInt()
             }
@@ -727,6 +756,7 @@ class BiliOverlayRenderer(
 
     private fun onActionPillClicked(view: View) {
         try {
+            HostBridgeClient.refreshConfigIfNeeded(bypassThrottle = true)
             val cfg = HostBridgeClient.config
             val s = HostBridgeClient.resolveStrings(cfg.language)
             val decision = evaluateCurrentGate()
@@ -936,12 +966,22 @@ class BiliOverlayRenderer(
         btnRow.addView(startBtn)
         card.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        dialog.setContentView(card)
+        val dialogScroll = ScrollView(act).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        dialog.setContentView(dialogScroll)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setDimAmount(if (palette.isDark) 0.68f else 0.45f)
-            val widthPx = (act.resources.displayMetrics.widthPixels * 0.88f).toInt()
-            setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(computeDialogWidthPx(act, ratio = 0.88f, maxDp = 420), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         try { dialog.show() } catch (t: Throwable) { XLog.e("显示放风选择弹窗失败", t) }
     }
@@ -1068,13 +1108,32 @@ class BiliOverlayRenderer(
         btnRow.addView(stopBtn)
         card.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        dialog.setContentView(card)
+        val dialogScroll = ScrollView(act).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        dialog.setContentView(dialogScroll)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setDimAmount(if (palette.isDark) 0.65f else 0.45f)
-            setLayout((act.resources.displayMetrics.widthPixels * 0.82f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(computeDialogWidthPx(act, ratio = 0.82f, maxDp = 380), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         try { dialog.show() } catch (_: Throwable) {}
+    }
+
+    /** 适配手机竖屏与平板/横屏宽屏：平板端限制弹窗最大宽度，避免被横向过度拉伸。 */
+    private fun computeDialogWidthPx(act: Activity, ratio: Float, maxDp: Int): Int {
+        val dm = act.resources.displayMetrics
+        val proportional = (dm.widthPixels * ratio).toInt()
+        val maxPx = (maxDp * dm.density).toInt()
+        return minOf(proportional, maxPx).coerceAtLeast(minOf(dm.widthPixels, (280 * dm.density).toInt()))
     }
 
     private fun getStatusBarHeight(ctx: Context, fallbackPx: Int): Int = try {

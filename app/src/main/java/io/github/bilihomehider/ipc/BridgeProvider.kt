@@ -41,7 +41,8 @@ class BridgeProvider : ContentProvider() {
                             hostVersionName = extras.getString(BridgeContract.KEY_HOST_VERSION_NAME, "") ?: "",
                             hostVersionCode = extras.getLong(BridgeContract.KEY_HOST_VERSION_CODE, 0L),
                             lastSeenWallMs = extras.getLong(BridgeContract.KEY_TIMESTAMP_MS, now),
-                            processPid = extras.getInt(BridgeContract.KEY_HOST_PID, 0)
+                            processPid = extras.getInt(BridgeContract.KEY_HOST_PID, 0),
+                            hostPackageName = extras.getString(BridgeContract.KEY_HOST_PACKAGE, "") ?: ""
                         )
                     )
                 }

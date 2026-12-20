@@ -2,5 +2,6 @@
 <resources>
     <string-array name="xposed_scope">
         <item>tv.danmaku.bili</item>
+        <item>tv.danmaku.bilibilihd</item>
     </string-array>
 </resources>

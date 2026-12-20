@@ -61,7 +61,8 @@ data class HeartbeatInfo(
     val hostVersionName: String = "",
     val hostVersionCode: Long = 0L,
     val lastSeenWallMs: Long = 0L,
-    val processPid: Int = 0
+    val processPid: Int = 0,
+    val hostPackageName: String = ""
 ) {
     fun isActiveRecently(nowWallMs: Long, windowMs: Long = 24L * 3600_000L): Boolean =
         lastSeenWallMs > 0L && (nowWallMs - lastSeenWallMs) in -60_000L..windowMs

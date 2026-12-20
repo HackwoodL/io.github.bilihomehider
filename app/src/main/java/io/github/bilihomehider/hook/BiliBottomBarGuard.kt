@@ -12,6 +12,7 @@ import io.github.bilihomehider.XLog
 import io.github.bilihomehider.core.logic.BiliBottomBarMatcher
 import io.github.bilihomehider.core.logic.BiliFeedMatcher
 import io.github.bilihomehider.core.logic.BottomTabKind
+import io.github.bilihomehider.core.logic.TabRowMatch
 import io.github.bilihomehider.core.model.ModuleConfig
 import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
@@ -134,14 +135,18 @@ class BiliBottomBarGuard {
         return cur == cachedHomeIndex
     }
 
-    /** 返回当前 TabHost 在屏幕中的顶部坐标，供遮罩做光学垂直居中补偿 */
+    /** 返回当前底部横向 TabHost 在屏幕中的顶部坐标，供遮罩做光学垂直居中补偿；侧边栏或竖向导航返回 null */
     fun getVisibleBottomNavTopOnScreen(): Int? {
         val host = cachedTabHostRef?.get()?.takeIf { it.isAttachedToWindow && it.visibility == View.VISIBLE } ?: return null
         val row = findTabRowContainer(host) ?: host
         return try {
+            val w = row.width
+            val h = row.height
+            if (w <= 0 || h <= 0 || h > w) return null
             val loc = IntArray(2)
             row.getLocationOnScreen(loc)
-            if (loc[1] > 0) loc[1] else null
+            val screenH = host.resources.displayMetrics.heightPixels
+            if (loc[1] > screenH / 2) loc[1] else null
         } catch (_: Throwable) {
             null
         }
@@ -179,15 +184,15 @@ class BiliBottomBarGuard {
     }
 
     /**
-     * 在 TabHost 内部定位承载 5 个 Tab 项的横向 LinearLayout(@id/container)。
+     * 在 TabHost 内部定位承载各 Tab 项的容器（手机版为横向 LinearLayout @id/container，平板 HD 横屏侧栏可为竖向）。
      */
-    private fun findTabRowContainer(tabHost: ViewGroup): ViewGroup? {
+    private fun findTabRowContainer(tabHost: ViewGroup, expectedTabCount: Int? = null): ViewGroup? {
         val byId = findByEntryName(tabHost, "container", 0) as? ViewGroup
         if (byId != null && byId.childCount in 2..8) {
             return byId
         }
-        // 兜底：找内部有 3..7 个子项且为横向 LinearLayout 的容器
-        return findHorizontalTabRowFallback(tabHost, 0)
+        // 兜底：缺少 @id/container 时查找承载 3..8 个 Tab 项的 LinearLayout（兼容横向底栏与竖向侧栏）
+        return findTabRowFallback(tabHost, 0, expectedTabCount)
     }
 
     private fun findByEntryName(vg: ViewGroup, targetName: String, depth: Int): View? {
@@ -203,17 +208,62 @@ class BiliBottomBarGuard {
         return null
     }
 
-    private fun findHorizontalTabRowFallback(vg: ViewGroup, depth: Int): ViewGroup? {
+    private fun findTabRowFallback(vg: ViewGroup, depth: Int, expectedTabCount: Int? = null): ViewGroup? =
+        findTabRowFallbackMatch(vg, depth, expectedTabCount)?.first
+
+    private fun findTabRowFallbackMatch(
+        vg: ViewGroup,
+        depth: Int,
+        expectedTabCount: Int?
+    ): Pair<ViewGroup, BiliBottomBarMatcher.TabRowCandidateScore>? {
         if (depth > 8) return null
-        if (vg is LinearLayout && vg.orientation == LinearLayout.HORIZONTAL && vg.childCount in 3..7) {
-            return vg
+        var best: Pair<ViewGroup, BiliBottomBarMatcher.TabRowCandidateScore>? = null
+        if (vg is LinearLayout) {
+            val score = evaluateTabRow(vg, depth, expectedTabCount)
+            if (score.match != TabRowMatch.NONE) {
+                best = vg to score
+            }
         }
         for (i in 0 until vg.childCount) {
             val c = vg.getChildAt(i) as? ViewGroup ?: continue
-            val hit = findHorizontalTabRowFallback(c, depth + 1)
-            if (hit != null) return hit
+            val childMatch = findTabRowFallbackMatch(c, depth + 1, expectedTabCount) ?: continue
+            if (BiliBottomBarMatcher.isBetterTabRowCandidate(childMatch.second, best?.second)) {
+                best = childMatch
+            }
         }
-        return null
+        return best
+    }
+
+    private fun evaluateTabRow(
+        ll: LinearLayout,
+        depth: Int,
+        expectedTabCount: Int?
+    ): BiliBottomBarMatcher.TabRowCandidateScore {
+        val count = ll.childCount
+        if (count !in 3..8) {
+            return BiliBottomBarMatcher.TabRowCandidateScore(TabRowMatch.NONE, 0, count, depth)
+        }
+        var viewGroupCount = 0
+        val distinctKinds = HashSet<BottomTabKind>(count)
+        for (i in 0 until count) {
+            val child = ll.getChildAt(i) ?: continue
+            if (child is ViewGroup) viewGroupCount++
+            val kind = BiliBottomBarMatcher.classifyTab(
+                tabId = null,
+                contentDesc = child.contentDescription?.toString(),
+                labelText = extractVisibleTabTitle(child, isRoot = true),
+                hasVisiblePublishIcon = hasVisiblePublishView(child, 0)
+            )
+            if (kind != BottomTabKind.OTHER) distinctKinds.add(kind)
+        }
+        val match = BiliBottomBarMatcher.evaluateTabRowCandidate(count, viewGroupCount, distinctKinds.size)
+        return BiliBottomBarMatcher.TabRowCandidateScore(
+            match = match,
+            distinctKnownTabCount = distinctKinds.size,
+            childCount = count,
+            depth = depth,
+            matchesExpectedCount = expectedTabCount != null && count == expectedTabCount
+        )
     }
 
     private fun attachGuardListenerIfNeeded(tabHost: ViewGroup) {
@@ -275,8 +325,11 @@ class BiliBottomBarGuard {
     }
 
     private fun applyToTabHost(tabHost: ViewGroup, config: ModuleConfig) {
-        val row = findTabRowContainer(tabHost) ?: return
         val tabModels = extractTabModels(tabHost)
+        val row = findTabRowContainer(
+            tabHost = tabHost,
+            expectedTabCount = tabModels.size.takeIf { it in 2..8 }
+        ) ?: return
         val currentIdx = currentItemOf(tabHost)
 
         var homeIndex = 0
@@ -395,23 +448,19 @@ class BiliBottomBarGuard {
     }
 
     /**
-     * 基于 B 站 v9.21.0 TabHost$h DEX 核验结果提取模型信息：
-     * - b: String（标签文本，如「首页」「关注」「会员购」「我的」）
-     * - f / g: String（tab_id / tag）
-     * - k: String（路由 URI，如 bilibili://main/home、bilibili://uper/center_plus）
-     * - r: Boolean（是否为中间「+ 发布」按钮）
+     * 兼容提取 Tab 模型信息：
+     * - 手机版 v9.21.0 TabHost$h：b(标题)、f/g(tab_id)、k(路由 URI)、r(Boolean isPublish)
+     * - 平板 HD 版 v2.0.1 TabHost$i：b(标题)、f(tab_id)、j(路由 URI)、q(Boolean isPublish；r 为 Int)
      */
     private fun extractTabInfoFromModel(item: Any?): TabModelInfo {
         if (item == null) return TabModelInfo()
 
-        val isPublish = try {
-            XposedHelpers.getBooleanField(item, "r")
-        } catch (_: Throwable) {
-            false
-        }
+        val isPublish = readExactBooleanField(item, "r")
+            ?: readExactBooleanField(item, "q")
+            ?: false
 
         val label = readStringField(item, listOf("b", "title", "name", "label"))
-        val uri = readStringField(item, listOf("k", "uri", "url", "scheme"))
+        val uri = readUriStringField(item, listOf("k", "j", "uri", "url", "scheme"))
 
         var tabId: String? = null
         for (fieldName in listOf("tabId", "tab_id", "mTabId", "f", "g", "id")) {
@@ -435,6 +484,31 @@ class BiliBottomBarGuard {
             tabUri = uri,
             isPublishFlag = isPublish
         )
+    }
+
+    private fun readExactBooleanField(obj: Any, name: String): Boolean? = try {
+        var cls: Class<*>? = obj.javaClass
+        var found: Boolean? = null
+        while (cls != null && cls != Any::class.java) {
+            try {
+                val f = cls.getDeclaredField(name)
+                if (f.type == Boolean::class.javaPrimitiveType || f.type == Boolean::class.javaObjectType) {
+                    f.isAccessible = true
+                    found = f.get(obj) as? Boolean
+                }
+                break
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        found
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun readUriStringField(obj: Any, names: List<String>): String? {
+        val candidates = names.mapNotNull { name -> readStringField(obj, listOf(name)) }
+        return BiliBottomBarMatcher.selectRouteUri(candidates)
     }
 
     private fun readStringField(obj: Any, names: List<String>): String? {
